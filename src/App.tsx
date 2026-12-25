@@ -305,7 +305,7 @@ const App: React.FC = () => {
           transitionType="jump"
           style={currentStyleUrl}
           transformRequest={transformRequest}
-          // maps-core の 🧭 は傾きを表示しないので、右上のコントロールは maps-react で同じ順に置く
+          // 右上のコントロールの並び（全画面、ズーム、現在地、サークル飛行、ツアー）を揃えるため、maps-core の標準ではなく maps-react で置く
           navigationControl={false}
           gestureHandling={false}
           marker={false}
