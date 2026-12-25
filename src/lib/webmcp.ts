@@ -11,7 +11,8 @@ export type McpTool = {
   inputSchema: object
   annotations?: { readOnlyHint?: boolean, untrustedContentHint?: boolean, consequentialHint?: boolean }
   // 戻り値はモデルに渡る文字列。失敗は「エラー: 理由」の文字列で返す
-  execute: (input: Record<string, unknown>) => Promise<string>
+  // 第 2 引数の signal は、利用者やエージェントが実行を取り消したときに中断される
+  execute: (input: Record<string, unknown>, client?: { signal?: AbortSignal }) => Promise<string>
 };
 
 type ModelContextLike = {
@@ -58,11 +59,12 @@ class ToolError extends Error {}
 
 // throw されたエラーの理由は、呼び出し側には「Tool execution failed.」としか届かない（Chrome Canary 160 で確認）。
 // モデルが直して再試行できるよう、理由は戻り値の文字列で返す
-const withErrorText = (run: (input: Record<string, unknown>) => Promise<string>) => async (input: Record<string, unknown>) => {
+const withErrorText = (run: McpTool['execute']): McpTool['execute'] => async (input, client) => {
   try {
-    return await run(input);
+    return await run(input, client);
   } catch (err) {
-    if (!(err instanceof ToolError)) {
+    // 取り消されたときの失敗は、呼び出し側が望んだ結果なので記録しない
+    if (!(err instanceof ToolError) && !client?.signal?.aborted) {
       // eslint-disable-next-line no-console
       console.error(err);
     }
@@ -247,16 +249,22 @@ const searchPlacesTool = (deps: MapToolDeps): McpTool => ({
   },
   // 結果の名前は外部のデータ（OpenStreetMap など）なので、信頼できない内容として扱わせる
   annotations: { untrustedContentHint: true },
-  execute: withErrorText(async (input) => {
+  execute: withErrorText(async (input, client) => {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     if (query === '' || query.length > MAX_QUERY_LENGTH) {
       throw new ToolError(`query は 1 から ${MAX_QUERY_LENGTH} 文字の文字列で指定してください`);
     }
     const map = requireMap(deps);
-    // 検索が失敗したり、動く先が無かったりしても止めないよう、地図を動かす直前に止める
-    const data = await (deps.search ?? searchPlaces)(map, query, { beforeFit: stopCameraAnimations });
-    // 寄る動きが終わってから返す。動かない結果（0 件など）では待たない
-    await waitForCamera(map, DEFAULT_WAIT + WAIT_MARGIN);
+    // 検索が失敗したり、取り消されたり、動く先が無かったりしても止めないよう、地図を動かす直前に止める
+    let moves = false;
+    const beforeFit = () => {
+      moves = true;
+      stopCameraAnimations();
+    };
+    const data = await (deps.search ?? searchPlaces)(map, query, { beforeFit, signal: client?.signal });
+    // 寄る動きが終わってから返す。この検索が動かさなかったとき（0 件など）は、
+    // 動いているサークル飛行などの終わりを待たない
+    if (moves) await waitForCamera(map, DEFAULT_WAIT + WAIT_MARGIN);
 
     const results = data.features.flatMap((feature) => {
       if (feature.geometry.type !== 'Point') return [];

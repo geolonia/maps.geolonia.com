@@ -271,7 +271,8 @@ describe('search_places', () => {
   it('searches, waits for the camera to settle and returns the places with the state of the map', async () => {
     const { deps, map } = createDeps();
     // 検索は結果に寄るために地図を動かす
-    const search = vi.fn(async (_map: unknown, _query: string) => {
+    const search = vi.fn(async (_map: unknown, _query: string, options?: { beforeFit?: () => void }) => {
+      options?.beforeFit?.();
       map.easeTo({});
       return osaka;
     });
@@ -304,6 +305,38 @@ describe('search_places', () => {
     });
     await findTool(createMapTools(moving.deps), 'search_places').execute({ query: 'x' });
     expect(flight.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait for a camera that this search did not move', async () => {
+    // サークル飛行などが動いたまま、検索が 0 件で動かさなかった
+    const { deps, map } = createDeps();
+    map.isMoving = () => true;
+    const empty = { type: 'FeatureCollection' as const, features: [] };
+
+    const result = JSON.parse(await findTool(createMapTools({ ...deps, search: vi.fn(async () => empty) }), 'search_places').execute({ query: 'x' }));
+
+    expect(result.total).toBe(0);
+    expect(map.on).not.toHaveBeenCalled();
+  });
+
+  it('passes the signal of the call to the search, and does not log or move when it is cancelled', async () => {
+    const flight = createAnimation(true);
+    register('circle-flight', flight);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const controller = new AbortController();
+    const search = vi.fn(async (_map: unknown, _query: string, options?: { signal?: AbortSignal }) => {
+      controller.abort();
+      options?.signal?.throwIfAborted();
+      return osaka;
+    });
+    const { deps, map } = createDeps({ search });
+
+    const result = await findTool(createMapTools(deps), 'search_places').execute({ query: 'x' }, { signal: controller.signal });
+
+    expect(search).toHaveBeenCalledWith(map, 'x', { beforeFit: expect.any(Function), signal: controller.signal });
+    expect(result).toMatch(/^エラー: /);
+    expect(flight.stop).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('returns at most 10 places', async () => {

@@ -82,12 +82,14 @@ export type SearchOptions = {
   fetchApi?: typeof fetch
   // 地図を動かす直前に呼ぶ。検索が失敗したときや、動かす結果が無いときは呼ばない
   beforeFit?: () => void
+  // 取り消されたら、地図に触れずに投げる。応答を待っている間に取り消されたときに、地図を動かさないため
+  signal?: AbortSignal
 };
 
 export const searchPlaces = async (
   map: SearchMap,
   query: string,
-  { fetchApi = (...args) => fetch(...args), beforeFit }: SearchOptions = {},
+  { fetchApi = (...args) => fetch(...args), beforeFit, signal }: SearchOptions = {},
 ): Promise<SearchResults> => {
   let data: SearchResults;
   const queriesInCoord = normalize(query).filter((coord) => coord.lat !== null && coord.lng !== null);
@@ -99,13 +101,16 @@ export const searchPlaces = async (
     qsa.set('q', query);
     const { lng, lat } = map.getCenter();
     qsa.set('pos', `${lng},${lat}`);
-    const resp = await fetchApi(`https://api.maps.geolonia.com/v1/search?${qsa.toString()}`, { method: 'get' });
+    const resp = await fetchApi(`https://api.maps.geolonia.com/v1/search?${qsa.toString()}`, { method: 'get', signal });
     const body = await resp.json();
     if (body.error === true) {
       throw new Error(`検索に失敗しました: ${JSON.stringify(body)}`);
     }
     data = body.geojson as SearchResults;
   }
+
+  // 応答を待つ間に取り消されていたら、結果を描かず、地図も動かさない
+  signal?.throwIfAborted();
 
   const source = map.getSource(SOURCE_ID);
   if (source) {

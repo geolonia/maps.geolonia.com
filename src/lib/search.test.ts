@@ -94,6 +94,23 @@ describe('searchPlaces', () => {
     expect(order).toEqual(['beforeFit', 'fitBounds']);
   });
 
+  it('passes the signal to the API, and does not touch the map when it is cancelled while waiting', async () => {
+    const controller = new AbortController();
+    const map = createMap();
+    const beforeFit = vi.fn();
+    const fetchApi = vi.fn(async (_url: unknown, _init?: RequestInit) => {
+      controller.abort();
+      return { json: async () => ({ geojson: osaka }) } as Response;
+    });
+
+    await expect(searchPlaces(map, '大阪市役所', { fetchApi, beforeFit, signal: controller.signal })).rejects.toThrow();
+
+    expect(fetchApi.mock.calls[0][1]?.signal).toBe(controller.signal);
+    expect(beforeFit).not.toHaveBeenCalled();
+    expect(map.addSource).not.toHaveBeenCalled();
+    expect(map.fitBounds).not.toHaveBeenCalled();
+  });
+
   it('does not call beforeFit when the search fails or there is nothing to move to', async () => {
     const beforeFit = vi.fn();
 
